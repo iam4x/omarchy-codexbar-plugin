@@ -369,11 +369,103 @@ function creditRows(record, usage) {
     rows.push({ label: typeof cost.period === "string" && cost.period ? cost.period : "Spend", value: value })
   }
 
-  var resets = usage.codexResetCredits
-  if (isObject(resets) && finiteNumber(resets.availableCount) && resets.availableCount > 0) {
-    rows.push({ label: "Limit resets available", value: String(resets.availableCount) })
+  return rows
+}
+
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+function pad2(value) {
+  return value < 10 ? "0" + value : String(value)
+}
+
+// Local wall-clock date, such as "Dec 12, 22:36".
+function formatExpiry(expiresAtMs) {
+  var date = new Date(expiresAtMs)
+  return MONTHS[date.getMonth()] + " " + date.getDate() + ", " + pad2(date.getHours()) + ":" + pad2(date.getMinutes())
+}
+
+function parseTime(value) {
+  if (typeof value !== "string" || !value) return null
+  var ms = Date.parse(value)
+  return isFinite(ms) ? ms : null
+}
+
+// CodexBar reports Codex resets as a credit inventory with one expiry per
+// credit. Expired or redeemed credits are left out, soonest expiry first.
+function codexResetRows(record, usage, nowMs) {
+  var inventory = usage.codexResetCredits
+  var summary = record.resetCredits
+  var expirations = []
+  if (isObject(inventory) && Array.isArray(inventory.credits)) {
+    for (var i = 0; i < inventory.credits.length; i++) {
+      var credit = inventory.credits[i]
+      if (!isObject(credit) || (credit.status !== undefined && credit.status !== "available")) continue
+      var expiresAtMs = parseTime(credit.expires_at)
+      if (expiresAtMs !== null && expiresAtMs <= nowMs) continue
+      expirations.push(expiresAtMs)
+    }
+  }
+
+  var count = isObject(inventory) && finiteNumber(inventory.availableCount) ? inventory.availableCount
+    : isObject(summary) && finiteNumber(summary.available) ? summary.available
+    : expirations.length
+  if (!(count > 0)) return []
+
+  // Without the inventory, the summary still carries the next expiry.
+  if (expirations.length === 0 && isObject(summary)) {
+    var nextMs = parseTime(summary.nextExpiresAt)
+    if (nextMs !== null) {
+      return [
+        { label: "Available", value: String(count) },
+        { label: "Next expires", value: formatExpiry(nextMs) }
+      ]
+    }
+  }
+
+  expirations.sort(function(a, b) {
+    if (a === null) return b === null ? 0 : 1
+    if (b === null) return -1
+    return a - b
+  })
+  var rows = [{ label: "Available", value: String(count) }]
+  for (var j = 0; j < expirations.length; j++) {
+    rows.push({ label: "Expires", value: expirations[j] === null ? "Never" : formatExpiry(expirations[j]) })
   }
   return rows
+}
+
+// CodexBar reports Claude resets only as a detail row: the count,
+// plus "Expires <date>" for the soonest one.
+var RESET_DETAIL_LABELS = {
+  "Limit Reset Credits": true
+}
+
+function isResetDetailRow(row) {
+  return isObject(row) && RESET_DETAIL_LABELS[row.label] === true
+}
+
+function detailResetRows(usage) {
+  var details = Array.isArray(usage.details) ? usage.details : []
+  for (var i = 0; i < details.length; i++) {
+    var detail = details[i]
+    if (!isObject(detail) || !Array.isArray(detail.rows)) continue
+    for (var j = 0; j < detail.rows.length; j++) {
+      var row = detail.rows[j]
+      if (!isResetDetailRow(row) || row.value === undefined || row.value === null) continue
+      var available = String(row.value).replace(/\s*available\s*$/i, "")
+      var rows = [{ label: "Available", value: available }]
+      if (typeof row.secondaryValue === "string" && row.secondaryValue.trim()) {
+        rows.push({ label: "Next expires", value: row.secondaryValue.trim().replace(/^Expires\s+/i, "") })
+      }
+      return rows
+    }
+  }
+  return []
+}
+
+function resetRows(record, usage, nowMs) {
+  var rows = codexResetRows(record, usage, nowMs)
+  return rows.length > 0 ? rows : detailResetRows(usage)
 }
 
 function detailSections(usage) {
@@ -386,6 +478,7 @@ function detailSections(usage) {
     for (var j = 0; j < detail.rows.length; j++) {
       var row = detail.rows[j]
       if (!isObject(row) || typeof row.label !== "string" || row.value === undefined || row.value === null) continue
+      if (isResetDetailRow(row)) continue
       rows.push({ label: row.label, value: String(row.value) })
     }
     if (rows.length > 0) sections.push({ title: typeof detail.title === "string" && detail.title ? detail.title : "Details", rows: rows })
@@ -393,12 +486,14 @@ function detailSections(usage) {
   return sections
 }
 
-function providerInfo(provider, record, usage) {
+function providerInfo(provider, record, usage, nowMs) {
   var rawRecord = isObject(record) ? record : {}
   var rawUsage = isObject(usage) ? usage : {}
   var sections = []
   var credits = creditRows(rawRecord, rawUsage)
   if (credits.length > 0) sections.push({ title: "Credits", rows: credits })
+  var resets = resetRows(rawRecord, rawUsage, typeof nowMs === "number" ? nowMs : Date.now())
+  if (resets.length > 0) sections.push({ title: "Limit resets", rows: resets })
   return {
     displayName: displayName(provider),
     sections: sections.concat(detailSections(rawUsage))
@@ -417,7 +512,7 @@ function normalizeProviderRows(record, nowMs) {
   var provider = record.provider.trim()
   var source = typeof record.source === "string" ? record.source : ""
   var icon = providerIcon(provider)
-  var info = providerInfo(provider, record, record.usage)
+  var info = providerInfo(provider, record, record.usage, nowMs)
   if (record.error !== undefined && record.error !== null && errorMessage(record.error)) {
     return [errorRow(provider, source, icon, errorMessage(record.error), info)]
   }
@@ -530,6 +625,7 @@ var api = {
   providerIcon: providerIcon,
   displayName: displayName,
   formatResetIn: formatResetIn,
+  formatExpiry: formatExpiry,
   collectWindows: collectWindows,
   selectWindow: selectWindow,
   parsePayload: parsePayload,

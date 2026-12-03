@@ -1,3 +1,4 @@
+process.env.TZ = 'UTC'
 const assert = require('node:assert/strict')
 const UsageModel = require('../UsageModel.js')
 
@@ -312,10 +313,10 @@ function grokBotExtra(usedPercent, resetsAt, title) {
       title: 'Credits',
       rows: [
         { label: 'Credits balance', value: '24.50' },
-        { label: 'Extra usage', value: '12.25 / 50 Credits' },
-        { label: 'Limit resets available', value: '1' }
+        { label: 'Extra usage', value: '12.25 / 50 Credits' }
       ]
     },
+    { title: 'Limit resets', rows: [{ label: 'Available', value: '1' }] },
     { title: 'Usage breakdown', rows: [{ label: 'Build', value: '9%' }] }
   ])
 }
@@ -504,3 +505,88 @@ function assertMergedGrok(result) {
 }
 
 console.log('usage-model tests passed')
+
+// Codex resets list each available credit's expiry, soonest first.
+{
+  const result = parse(JSON.stringify([{
+    provider: 'codex',
+    resetCredits: { available: 2, nextExpiresAt: '2026-09-12T22:36:53Z' },
+    usage: {
+      primary: { usedPercent: 10, resetsAt: '2026-08-26T00:00:00Z' },
+      codexResetCredits: {
+        availableCount: 2,
+        credits: [
+          { status: 'available', expires_at: '2026-09-26T06:08:55Z' },
+          { status: 'redeemed', expires_at: '2026-09-01T00:00:00Z' },
+          { status: 'available', expires_at: '2026-08-20T00:00:00Z' },
+          { status: 'available', expires_at: '2026-09-12T22:36:53Z' }
+        ]
+      }
+    }
+  }]))
+  assert.deepEqual(result.providers[0].info.sections, [{
+    title: 'Limit resets',
+    rows: [
+      { label: 'Available', value: '2' },
+      { label: 'Expires', value: 'Sep 12, 22:36' },
+      { label: 'Expires', value: 'Sep 26, 06:08' }
+    ]
+  }])
+}
+
+// Without the inventory, the record summary still gives the next expiry.
+{
+  const result = parse(JSON.stringify([{
+    provider: 'codex',
+    resetCredits: { available: 3, nextExpiresAt: '2026-09-12T22:36:53Z' },
+    usage: { primary: { usedPercent: 10, resetsAt: '2026-08-26T00:00:00Z' } }
+  }]))
+  assert.deepEqual(result.providers[0].info.sections, [{
+    title: 'Limit resets',
+    rows: [
+      { label: 'Available', value: '3' },
+      { label: 'Next expires', value: 'Sep 12, 22:36' }
+    ]
+  }])
+}
+
+// Claude resets arrive as a detail row; they move into their own section.
+{
+  const result = parse(JSON.stringify([{
+    provider: 'claude',
+    usage: {
+      secondary: { usedPercent: 19, windowMinutes: 10080, resetsAt: '2026-08-30T04:00:00Z' },
+      details: [{
+        rows: [
+          { label: 'Limit Reset Credits', value: '2 available', secondaryValue: 'Expires Sep 12 at 10:36 PM' },
+          { label: 'Other', value: 'x' }
+        ]
+      }]
+    }
+  }]))
+  assert.deepEqual(result.providers[0].info.sections, [
+    {
+      title: 'Limit resets',
+      rows: [
+        { label: 'Available', value: '2' },
+        { label: 'Next expires', value: 'Sep 12 at 10:36 PM' }
+      ]
+    },
+    { title: 'Details', rows: [{ label: 'Other', value: 'x' }] }
+  ])
+}
+
+{
+  const result = parse(JSON.stringify([{
+    provider: 'claude',
+    usage: {
+      secondary: { usedPercent: 19, resetsAt: '2026-08-30T04:00:00Z' },
+      details: [{ rows: [{ label: 'Limit Reset Credits', value: '1 available' }] }]
+    }
+  }]))
+  assert.deepEqual(result.providers[0].info.sections, [
+    { title: 'Limit resets', rows: [{ label: 'Available', value: '1' }] }
+  ])
+}
+
+assert.equal(UsageModel.formatExpiry(Date.parse('2026-12-03T07:05:00Z')), 'Dec 3, 07:05')
