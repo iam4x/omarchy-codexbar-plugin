@@ -144,6 +144,9 @@ A left click opens a panel with one column per provider. Each column shows:
   usage grows, and the time until reset. When CodexBar reports pace, a tick
   marks where the meter should be.
 - Credits, spend, and any usage breakdown CodexBar returns.
+- Limit resets, when the provider has any. Codex lists each available reset
+  with its expiry date and time. Claude shows the count and the soonest
+  expiry, which is all CodexBar exposes for Claude.
 
 The footer shows the last update time and a refresh button. Press `r` to
 refresh or `Esc` to close. The panel also answers IPC:
