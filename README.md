@@ -144,9 +144,15 @@ A left click opens a panel with one column per provider. Each column shows:
   usage grows, and the time until reset. When CodexBar reports pace, a tick
   marks where the meter should be.
 - Credits, spend, and any usage breakdown CodexBar returns.
-- Limit resets, when the provider has any. Codex lists each available reset
-  with its expiry date and time. Claude shows the count and the soonest
-  expiry, which is all CodexBar exposes for Claude.
+- Limit resets, when the provider has any, with the expiry date and time of
+  each available reset.
+
+CodexBar 0.85 identifies itself to Anthropic as Claude Code 2.1.0, and
+Anthropic only returns Claude limit resets to newer clients. The fetch script
+therefore reads them itself after each Claude fetch: it sends the version of
+your installed `claude` (or `CLAUDE_CLI_PATH`) with the OAuth token from
+`CODEXBAR_CLAUDE_OAUTH_TOKEN` or `~/.claude/.credentials.json`. It skips this
+when CodexBar already reports resets, and on any failure.
 
 The footer shows the last update time and a refresh button. Press `r` to
 refresh or `Esc` to close. The panel also answers IPC:

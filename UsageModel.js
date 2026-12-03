@@ -422,6 +422,11 @@ function codexResetRows(record, usage, nowMs) {
     }
   }
 
+  return expirationRows(count, expirations)
+}
+
+// One "Expires" row per reset, soonest first; resets without an expiry last.
+function expirationRows(count, expirations) {
   expirations.sort(function(a, b) {
     if (a === null) return b === null ? 0 : 1
     if (b === null) return -1
@@ -432,6 +437,23 @@ function codexResetRows(record, usage, nowMs) {
     rows.push({ label: "Expires", value: expirations[j] === null ? "Never" : formatExpiry(expirations[j]) })
   }
   return rows
+}
+
+// The fetch script reads Claude resets itself, because CodexBar 0.85 cannot.
+function pluginResetRows(record, nowMs) {
+  var inventory = record.pluginResetCredits
+  if (!isObject(inventory) || !Array.isArray(inventory.expirations)) return []
+  var expirations = []
+  for (var i = 0; i < inventory.expirations.length; i++) {
+    var raw = inventory.expirations[i]
+    if (raw === null) {
+      expirations.push(null)
+      continue
+    }
+    var expiresAtMs = parseTime(raw)
+    if (expiresAtMs !== null && expiresAtMs > nowMs) expirations.push(expiresAtMs)
+  }
+  return expirations.length > 0 ? expirationRows(expirations.length, expirations) : []
 }
 
 // CodexBar reports Claude resets only as a detail row: the count,
@@ -465,7 +487,9 @@ function detailResetRows(usage) {
 
 function resetRows(record, usage, nowMs) {
   var rows = codexResetRows(record, usage, nowMs)
-  return rows.length > 0 ? rows : detailResetRows(usage)
+  if (rows.length === 0) rows = detailResetRows(usage)
+  if (rows.length === 0) rows = pluginResetRows(record, nowMs)
+  return rows
 }
 
 function detailSections(usage) {
