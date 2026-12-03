@@ -18,6 +18,15 @@ Item {
   readonly property var rows: internalSnapshot.providers
   readonly property bool refreshing: root.activeRun
 
+  IpcHandler {
+    target: "iam4x.codexbar.service"
+    function status(): string {
+      return JSON.stringify({ state: root.snapshot.state, message: root.snapshot.message,
+        providers: root.rows.map(function(row) { return row.provider }), refreshing: root.refreshing })
+    }
+    function refresh(): void { root.refresh() }
+  }
+
   function refresh() {
     if (root.activeRun || usageProcess.running) return
 
@@ -67,7 +76,7 @@ Item {
 
   Process {
     id: usageProcess
-    command: ["codexbar", "usage", "--format", "json", "--json-only"]
+    command: ["python3", decodeURIComponent(String(Qt.resolvedUrl("scripts/fetch-usage.py")).replace(/^file:\/\//, ""))]
 
     stdout: StdioCollector {
       waitForEnd: true

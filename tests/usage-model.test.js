@@ -236,6 +236,17 @@ function grokBotExtra(usedPercent, resetsAt, title) {
 }
 
 {
+  const payload = JSON.stringify([
+    { provider: 'codex', usage: { primary: { usedPercent: 25, resetsAt: null } } },
+    { provider: 'cursor', error: { message: 'Not logged in to Cursor.' } }
+  ])
+  const result = UsageModel.fromProcessResult(UsageModel.emptySnapshot(), 1, payload, '', now)
+  assert.equal(result.state, 'ready')
+  assert.equal(result.providers[0].remainingLabel, '75%')
+  assert.equal(result.providers[1].kind, 'error')
+}
+
+{
   assert.equal(UsageModel.providerIcon('codex'), 'codex')
   assert.equal(UsageModel.providerIcon('openai'), 'openai')
   assert.equal(UsageModel.providerIcon('grok'), 'grok')

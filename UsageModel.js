@@ -500,19 +500,17 @@ function parsePayload(rawJson, nowMs) {
 
 function fromProcessResult(previous, exitCode, stdout, stderr, nowMs) {
   var attemptedAtMs = nowMs
-  if (exitCode === 0) {
-    var parsed = parsePayload(stdout, nowMs)
-    if (parsed.ok) {
-      return {
-        state: parsed.state,
-        providers: parsed.providers,
-        observedAtMs: nowMs,
-        attemptedAtMs: attemptedAtMs,
-        message: parsed.message
-      }
+  var parsed = parsePayload(stdout, nowMs)
+  if (parsed.ok && (exitCode === 0 || parsed.providers.length > 0)) {
+    return {
+      state: parsed.state,
+      providers: parsed.providers,
+      observedAtMs: nowMs,
+      attemptedAtMs: attemptedAtMs,
+      message: parsed.message
     }
-    stderr = parsed.error
   }
+  if (exitCode === 0) stderr = parsed.error
 
   var providers = previous && Array.isArray(previous.providers) ? previous.providers : []
   var failure = String(stderr || "CodexBar could not return usage.").trim()
