@@ -64,6 +64,27 @@ After publishing this repository, install it with:
 omarchy plugin add https://github.com/iam4x/omarchy-codexbar-plugin --enable
 ```
 
+### 4. Optional: provider credentials from a command
+
+Some providers read credentials from environment variables. For example,
+CodexBar uses `CODEXBAR_CLAUDE_OAUTH_TOKEN` for Claude's OAuth source. To set
+one from a command at every refresh, create
+`~/.config/iam4x.codexbar/provider-env.json`:
+
+```json
+{
+  "claude": {
+    "CODEXBAR_CLAUDE_OAUTH_TOKEN": ["ssh", "-o", "BatchMode=yes", "proxy-host", "jq -r .access_token /path/to/claude-auth.json"]
+  }
+}
+```
+
+Each command runs with a 15-second timeout, without a shell, and only for
+that provider. Its trimmed output becomes the variable's value. If it fails,
+that provider shows the error and the others still refresh. This is useful
+when Claude Code signs in through a proxy that keeps the OAuth login, so
+`~/.claude/.credentials.json` has no usable token.
+
 ## Local development
 
 From this checkout, create or verify the Omarchy development link:

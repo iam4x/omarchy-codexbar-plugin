@@ -9,9 +9,58 @@ import subprocess
 import sys
 
 
-def run_codexbar(arguments, timeout):
+ENV_COMMAND_TIMEOUT = 15
+
+
+def config_path():
+    root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(root, "iam4x.codexbar", "provider-env.json")
+
+
+def load_provider_env(path):
+    """Read {provider: {ENV_VAR: [command, args...]}} from the optional config file."""
+    try:
+        with open(path) as handle:
+            config = json.load(handle)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(config, dict) or not all(
+        isinstance(variables, dict) and all(
+            isinstance(name, str) and isinstance(command, list) and command
+            and all(isinstance(part, str) for part in command)
+            for name, command in variables.items()
+        )
+        for variables in config.values()
+    ):
+        raise ValueError(f"{path} must map providers to {{ENV_VAR: [command, args...]}}.")
+    return config
+
+
+def resolve_env(variables):
+    environment = dict(os.environ)
+    for name, command in variables.items():
+        try:
+            result = run_command(command, ENV_COMMAND_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"Command for {name} did not finish within {ENV_COMMAND_TIMEOUT} seconds.")
+        except OSError as error:
+            raise RuntimeError(f"Command for {name} failed: {error}")
+        value = result.stdout.strip()
+        if result.returncode or not value:
+            detail = result.stderr.strip().splitlines()[-1:] or [f"exit code {result.returncode}"]
+            raise RuntimeError(f"Command for {name} failed: {detail[0]}")
+        environment[name] = value
+    return environment
+
+
+def run_codexbar(arguments, timeout, environment=None):
+    return run_command(["codexbar", *arguments], timeout, environment)
+
+
+def run_command(command, timeout, environment=None):
     with subprocess.Popen(
-        ["codexbar", *arguments],
+        command,
+        env=environment,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -31,10 +80,16 @@ def error_record(provider, message):
     return [{"provider": provider, "error": {"message": message}}]
 
 
-def fetch_provider(provider, timeout):
+def fetch_provider(provider, timeout, variables=None):
+    environment = None
+    if variables:
+        try:
+            environment = resolve_env(variables)
+        except RuntimeError as error:
+            return error_record(provider, str(error))
     try:
         result = run_codexbar(
-            ["usage", "--provider", provider, "--format", "json", "--json-only"], timeout
+            ["usage", "--provider", provider, "--format", "json", "--json-only"], timeout, environment
         )
     except subprocess.TimeoutExpired:
         return error_record(provider, f"CodexBar did not respond within {timeout:g} seconds.")
@@ -81,10 +136,19 @@ def main():
         print(f"Could not read enabled CodexBar providers: {error}", file=sys.stderr)
         return 1
 
+    try:
+        provider_env = load_provider_env(config_path())
+    except (OSError, ValueError) as error:
+        print(f"Could not read plugin config: {error}", file=sys.stderr)
+        return 1
+
     records = []
     if providers:
         with ThreadPoolExecutor(max_workers=len(providers)) as pool:
-            for rows in pool.map(lambda provider: fetch_provider(provider, args.timeout), providers):
+            for rows in pool.map(
+                lambda provider: fetch_provider(provider, args.timeout, provider_env.get(provider)),
+                providers,
+            ):
                 records.extend(rows)
     print(json.dumps(records))
     return 0
