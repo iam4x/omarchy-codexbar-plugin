@@ -55,11 +55,12 @@ Item {
 
   Timer {
     id: watchdog
-    interval: 30000
+    // CodexBar's Claude CLI fallback alone takes ~55s on Linux.
+    interval: 120000
     repeat: false
     onTriggered: {
       if (!root.activeRun) return
-      root.finishRefresh(124, "CodexBar did not respond within 30 seconds.")
+      root.finishRefresh(124, "CodexBar did not respond within " + Math.round(interval / 1000) + " seconds.")
       usageProcess.running = false
     }
   }
