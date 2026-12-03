@@ -22,6 +22,8 @@ yay -S codexbar-cli
 codexbar --version
 ```
 
+The plugin also needs `python3`, which runs its usage fetcher.
+
 ### 2. Enable providers
 
 List the available provider settings:
@@ -103,6 +105,9 @@ omarchy plugin validate .
 - When a provider exposes multiple rate windows, the widget shows the window
   with the least remaining capacity.
 - Provider errors remain visible with `--` values.
+- Each provider runs separately with a 90-second timeout. A failed provider
+  does not hide usage from the others. Claude's CLI fallback alone can take
+  about a minute on Linux.
 - Providers without a matching icon use a `?` fallback.
 - The widget refreshes on startup and every five minutes. A middle click
   starts a manual refresh. Clicks during an active refresh are ignored.
@@ -136,6 +141,22 @@ Check the raw CodexBar output first:
 codexbar usage --format json --json-only
 ```
 
+If that command hangs or crashes, run the plugin's fetcher from this checkout:
+
+```bash
+python3 scripts/fetch-usage.py
+```
+
+The fetcher preserves provider error records even when CodexBar exits with
+a nonzero status. It reports timeouts and crashes as errors for that provider.
+
+Run the regression checks after changing the fetcher or usage model:
+
+```bash
+node tests/usage-model.test.js
+python3 -B -m unittest discover -s tests -p 'test_*.py'
+```
+
 Check that Omarchy discovered the plugin:
 
 ```bash
@@ -146,6 +167,12 @@ Inspect recent shell errors when the plugin is listed but missing from the bar:
 
 ```bash
 qs log -p "$OMARCHY_PATH/shell" --tail 100
+```
+
+Check the plugin's current fetch state:
+
+```bash
+omarchy-shell iam4x.codexbar.service status
 ```
 
 For CodexBar provider details, see the
