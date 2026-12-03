@@ -104,5 +104,63 @@ class FetchUsageTests(unittest.TestCase):
         self.assertEqual(self.fetch([{'provider': 'disabled', 'enabled': False}]), [])
 
 
+def load_script():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('fetch_usage', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class ClaudeResetTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timezone
+        self.module = load_script()
+        self.now = datetime(2026, 12, 3, tzinfo=timezone.utc)
+
+    def grant(self, **overrides):
+        grant = {
+            'id': 'secret', 'resets_left': 1, 'paused': False,
+            'starts_at': '2026-11-10T21:30:00+00:00', 'ends_at': '2026-12-10T22:00:00+00:00',
+        }
+        grant.update(overrides)
+        return grant
+
+    def test_counts_available_grants_like_codexbar(self):
+        cedar = {'eligible': True, 'grants': [
+            self.grant(ends_at='2027-03-09T07:59:00+00:00', resets_left=2),
+            self.grant(),
+            self.grant(paused=True),
+            self.grant(resets_left=0),
+            self.grant(starts_at='2026-12-05T00:00:00Z'),
+            self.grant(ends_at='2026-12-01T00:00:00Z'),
+            self.grant(ends_at='garbage'),
+            self.grant(ends_at=None),
+            'bad',
+        ]}
+        self.assertEqual(self.module.claude_reset_expirations(cedar, self.now), [
+            '2027-03-09T07:59:00Z', '2027-03-09T07:59:00Z', '2026-12-10T22:00:00Z', None,
+        ])
+
+    def test_ineligible_accounts_have_no_resets(self):
+        cedar = {'eligible': False, 'ineligible_reason': 'cli_version', 'grants': [self.grant()]}
+        self.assertIsNone(self.module.claude_reset_expirations(cedar, self.now))
+        self.assertIsNone(self.module.claude_reset_expirations(None, self.now))
+
+    def test_adds_resets_only_when_codexbar_has_none(self):
+        self.module.fetch_claude_resets = lambda environment: ['2026-12-10T22:00:00Z']
+        records = self.module.add_claude_resets([{'provider': 'claude', 'usage': {}}], None)
+        self.assertEqual(records[0]['pluginResetCredits'], {
+            'available': 1, 'expirations': ['2026-12-10T22:00:00Z'],
+        })
+
+        detail = {'details': [{'rows': [{'label': 'Limit Reset Credits', 'value': '1 available'}]}]}
+        records = self.module.add_claude_resets([{'provider': 'claude', 'usage': detail}], None)
+        self.assertNotIn('pluginResetCredits', records[0])
+
+        records = self.module.add_claude_resets([{'provider': 'claude', 'error': {'message': 'x'}}], None)
+        self.assertNotIn('pluginResetCredits', records[0])
+
+
 if __name__ == '__main__':
     unittest.main()

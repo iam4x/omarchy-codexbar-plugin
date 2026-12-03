@@ -590,3 +590,24 @@ console.log('usage-model tests passed')
 }
 
 assert.equal(UsageModel.formatExpiry(Date.parse('2026-12-03T07:05:00Z')), 'Dec 3, 07:05')
+
+// Claude resets read by the fetch script list every expiry; expired ones drop.
+{
+  const result = parse(JSON.stringify([{
+    provider: 'claude',
+    pluginResetCredits: {
+      available: 3,
+      expirations: ['2027-03-09T07:59:00Z', null, '2026-08-20T00:00:00Z', '2026-09-10T22:00:00Z']
+    },
+    usage: { secondary: { usedPercent: 19, resetsAt: '2026-08-30T04:00:00Z' } }
+  }]))
+  assert.deepEqual(result.providers[0].info.sections, [{
+    title: 'Limit resets',
+    rows: [
+      { label: 'Available', value: '3' },
+      { label: 'Expires', value: 'Sep 10, 22:00' },
+      { label: 'Expires', value: 'Mar 9, 07:59' },
+      { label: 'Expires', value: 'Never' }
+    ]
+  }])
+}
