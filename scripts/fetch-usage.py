@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
+import math
 import os
 import re
 import signal
@@ -203,6 +204,202 @@ def add_claude_resets(records, environment):
     return records
 
 
+def parse_window_minutes(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower()
+    if not text:
+        return None
+    named = {
+        "5h": 300,
+        "5-hour": 300,
+        "5 hour": 300,
+        "5 hours": 300,
+        "daily": 1440,
+        "day": 1440,
+        "weekly": 10080,
+        "week": 10080,
+        "monthly": 43200,
+        "month": 43200,
+    }
+    if text in named:
+        return named[text]
+    match = re.fullmatch(r"(\d+)\s*-?\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks)", text)
+    if not match:
+        return None
+    amount = int(match.group(1))
+    unit = match.group(2)
+    if unit.startswith("m"):
+        return amount
+    if unit.startswith("h"):
+        return amount * 60
+    if unit.startswith("d"):
+        return amount * 1440
+    if unit.startswith("w"):
+        return amount * 10080
+    return None
+
+
+def antigravity_quota_data(payload):
+    if not isinstance(payload, dict):
+        return None
+    command = payload.get("command")
+    if isinstance(command, dict) and isinstance(command.get("data"), dict):
+        return command["data"]
+    if isinstance(payload.get("data"), dict):
+        return payload["data"]
+    if isinstance(payload.get("groups"), list):
+        return payload
+    return None
+
+
+def antigravity_error_message(payload):
+    if not isinstance(payload, dict):
+        return None
+    for container in (payload, payload.get("command")):
+        if not isinstance(container, dict):
+            continue
+        error = container.get("error")
+        if isinstance(error, str) and error.strip():
+            return error.strip()
+        if isinstance(error, dict):
+            for key in ("message", "short_error"):
+                value = error.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+    return None
+
+
+def antigravity_bucket_title(group_name, bucket_name, window, include_group):
+    label = bucket_name or window
+    if bucket_name and window and window.lower() not in bucket_name.lower():
+        label = f"{bucket_name} ({window})"
+    if include_group and group_name and group_name.lower() not in label.lower():
+        return f"{group_name} · {label}" if label else group_name
+    return label or group_name
+
+
+def parse_antigravity_usage(payload):
+    error = antigravity_error_message(payload)
+    if error:
+        return error_record("antigravity", error)
+
+    data = antigravity_quota_data(payload)
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        return error_record("antigravity", "Antigravity CLI returned an invalid response.")
+
+    raw_buckets = []
+    name_groups = {}
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        group_name = group.get("name").strip() if isinstance(group.get("name"), str) else ""
+        buckets = group.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        for bucket in buckets:
+            if not isinstance(bucket, dict) or bucket.get("disabled") is True:
+                continue
+            bucket_name = bucket.get("name").strip() if isinstance(bucket.get("name"), str) else ""
+            if bucket_name:
+                name_groups.setdefault(bucket_name.lower(), set()).add(group_name.lower())
+            raw_buckets.append((group_name, bucket))
+
+    extra_windows = []
+    for index, (group_name, bucket) in enumerate(raw_buckets):
+        remaining_raw = bucket.get("remaining_fraction", 0.0)
+        if not isinstance(remaining_raw, (int, float)) or isinstance(remaining_raw, bool) or not math.isfinite(remaining_raw):
+            continue
+        remaining = max(0.0, min(1.0, float(remaining_raw)))
+        used_percent = round((1.0 - remaining) * 100.0, 2)
+
+        bucket_id = bucket.get("id").strip() if isinstance(bucket.get("id"), str) and bucket.get("id").strip() else f"antigravity-{index}"
+        bucket_name = bucket.get("name").strip() if isinstance(bucket.get("name"), str) else ""
+        window = bucket.get("window").strip() if isinstance(bucket.get("window"), str) else ""
+        window_minutes = (
+            parse_window_minutes(window)
+            or parse_window_minutes(bucket_name)
+            or parse_window_minutes(bucket_id.rsplit("-", 1)[-1])
+        )
+        include_group = (
+            not bucket_name
+            or (bool(window) and bucket_name.lower() == window.lower())
+            or len(name_groups.get(bucket_name.lower(), set())) > 1
+        )
+        title = antigravity_bucket_title(group_name, bucket_name, window, include_group) or bucket_id
+
+        resets_at = bucket.get("reset_time")
+        if not isinstance(resets_at, str) or not resets_at.strip():
+            resets_at = None
+        else:
+            resets_at = resets_at.strip()
+
+        window_entry = {"usedPercent": used_percent, "resetsAt": resets_at}
+        if window_minutes is not None:
+            window_entry["windowMinutes"] = window_minutes
+
+        extra_windows.append({
+            "id": bucket_id,
+            "title": title,
+            "window": window_entry,
+        })
+
+    if not extra_windows:
+        return error_record("antigravity", "Antigravity CLI returned no quota windows.")
+
+    record = {
+        "provider": "antigravity",
+        "source": "agy-cli",
+        "usage": {"extraRateWindows": extra_windows},
+    }
+    credits = data.get("credits") if isinstance(data, dict) else None
+    if (
+        isinstance(credits, dict)
+        and isinstance(credits.get("remaining_credits"), (int, float))
+        and not isinstance(credits.get("remaining_credits"), bool)
+        and credits["remaining_credits"] > 0
+    ):
+        record["credits"] = {
+            "remaining": credits["remaining_credits"],
+            "creditsAvailable": True,
+            "balanceReadSucceeded": True,
+        }
+    return [record]
+
+
+def fetch_antigravity(timeout, environment=None):
+    command = (environment or os.environ).get("AGY_CLI_PATH") or "agy"
+    try:
+        result = run_command([command, "usage", "--json"], timeout, environment)
+    except subprocess.TimeoutExpired:
+        return error_record("antigravity", f"Antigravity CLI did not respond within {timeout:g} seconds.")
+    except OSError as error:
+        return error_record("antigravity", str(error))
+
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError:
+        payload = None
+
+    if payload is not None:
+        if result.returncode == 0 or antigravity_error_message(payload):
+            return parse_antigravity_usage(payload)
+
+    if result.returncode < 0:
+        message = f"Antigravity CLI exited with signal {signal.Signals(-result.returncode).name}."
+    elif result.returncode:
+        output = (result.stderr or result.stdout).strip()
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        if lines:
+            message = re.sub(r"^Error:\s*", "", lines[-1])
+        else:
+            message = f"Antigravity CLI exited with code {result.returncode}."
+    else:
+        message = "Antigravity CLI returned an invalid response."
+    return error_record("antigravity", message)
+
+
 def fetch_provider(provider, timeout, variables=None):
     environment = None
     if variables:
@@ -210,6 +407,8 @@ def fetch_provider(provider, timeout, variables=None):
             environment = resolve_env(variables)
         except RuntimeError as error:
             return error_record(provider, str(error))
+    if provider == "antigravity":
+        return fetch_antigravity(timeout, environment)
     try:
         result = run_codexbar(
             ["usage", "--provider", provider, "--format", "json", "--json-only"], timeout, environment

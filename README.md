@@ -37,6 +37,7 @@ Enable providers that use an existing login:
 ```bash
 codexbar config enable --provider codex
 codexbar config enable --provider claude
+codexbar config enable --provider antigravity
 ```
 
 For a provider that needs an API key, pass it through standard input:
@@ -153,6 +154,10 @@ therefore reads them itself after each Claude fetch: it sends the version of
 your installed `claude` (or `CLAUDE_CLI_PATH`) with the OAuth token from
 `CODEXBAR_CLAUDE_OAUTH_TOKEN` or `~/.claude/.credentials.json`. It skips this
 when CodexBar already reports resets, and on any failure.
+
+For Antigravity, the fetch script calls `agy usage --json` (or `AGY_CLI_PATH`)
+directly instead of CodexBar's Antigravity probe, using the signed-in `agy` CLI
+session. Enable or disable it through CodexBar like any other provider.
 
 The footer shows the last update time and a refresh button. Press `r` to
 refresh or `Esc` to close. The panel also answers IPC:

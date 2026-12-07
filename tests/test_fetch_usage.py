@@ -162,5 +162,169 @@ class ClaudeResetTests(unittest.TestCase):
         self.assertNotIn('pluginResetCredits', records[0])
 
 
+class AntigravityFetchTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.module = load_script()
+
+        codexbar = Path(self.directory.name) / "codexbar"
+        codexbar.write_text(textwrap.dedent("""\
+            #!/usr/bin/env python3
+            import json
+            import os
+            import sys
+
+            if sys.argv[1:3] == ['config', 'providers']:
+                print(os.environ['TEST_PROVIDERS'])
+                sys.exit(0)
+            provider = sys.argv[sys.argv.index('--provider') + 1]
+            if provider == 'antigravity':
+                raise SystemExit('CodexBar should not be called for antigravity')
+            print(json.dumps([{'provider': provider, 'usage': {'primary': {'usedPercent': 25}}}]))
+        """))
+        codexbar.chmod(0o755)
+
+        agy = Path(self.directory.name) / "agy"
+        agy.write_text(textwrap.dedent("""\
+            #!/usr/bin/env python3
+            import os
+            import sys
+            import time
+
+            assert sys.argv[1:] == ['usage', '--json'], sys.argv
+            mode = os.environ.get('TEST_AGY_MODE', 'ok')
+            if mode == 'timeout':
+                time.sleep(60)
+            elif mode == 'unauthenticated':
+                print('Error: Please sign in to view account usage.', file=sys.stderr)
+                sys.exit(1)
+            elif mode == 'invalid':
+                print('not-json')
+            else:
+                print(os.environ['TEST_AGY_STDOUT'])
+        """))
+        agy.chmod(0o755)
+
+    def run_fetch(self, providers, agy_mode='ok', agy_stdout='', config=None):
+        environment = dict(os.environ)
+        environment['PATH'] = self.directory.name + os.pathsep + environment['PATH']
+        environment['TEST_PROVIDERS'] = json.dumps(providers)
+        environment['TEST_AGY_MODE'] = agy_mode
+        environment['TEST_AGY_STDOUT'] = agy_stdout
+        environment['XDG_CONFIG_HOME'] = self.directory.name
+        environment.pop('AGY_CLI_PATH', None)
+        if config is not None:
+            path = Path(self.directory.name) / 'iam4x.codexbar' / 'provider-env.json'
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(config))
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), '--timeout', '0.3'],
+            capture_output=True, text=True, env=environment, timeout=5,
+        )
+
+    def test_fetches_antigravity_via_agy_cli_when_enabled(self):
+        payload = {
+            'command': {
+                'name': 'usage',
+                'data': {
+                    'groups': [
+                        {
+                            'name': 'Gemini',
+                            'buckets': [
+                                {
+                                    'id': 'gemini-5h',
+                                    'name': '5h',
+                                    'window': '5h',
+                                    'remaining_fraction': 0.75,
+                                    'reset_time': '2026-12-07T15:00:00Z',
+                                },
+                                {
+                                    'id': 'gemini-weekly',
+                                    'name': 'Weekly',
+                                    'window': 'weekly',
+                                    'reset_time': '2026-12-12T00:00:00Z',
+                                },
+                                {
+                                    'id': 'gemini-disabled',
+                                    'name': 'Disabled',
+                                    'disabled': True,
+                                    'remaining_fraction': 0.5,
+                                },
+                            ],
+                        },
+                        {
+                            'name': 'Claude & GPT',
+                            'buckets': [
+                                {
+                                    'id': '3p-5h',
+                                    'name': '5h',
+                                    'window': '5h',
+                                    'remaining_fraction': 0.4,
+                                    'reset_time': '2026-12-07T14:00:00Z',
+                                },
+                            ],
+                        },
+                    ],
+                },
+            },
+        }
+        result = self.run_fetch(
+            [{'provider': 'antigravity', 'enabled': True}, {'provider': 'codex', 'enabled': True}],
+            agy_stdout=json.dumps(payload),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = json.loads(result.stdout)
+        self.assertEqual([row['provider'] for row in rows], ['antigravity', 'codex'])
+        ag = rows[0]
+        self.assertEqual(ag['source'], 'agy-cli')
+        windows = ag['usage']['extraRateWindows']
+        self.assertEqual([w['id'] for w in windows], ['gemini-5h', 'gemini-weekly', '3p-5h'])
+        self.assertEqual([w['title'] for w in windows], ['Gemini · 5h', 'Gemini · Weekly', 'Claude & GPT · 5h'])
+        self.assertEqual([w['window']['usedPercent'] for w in windows], [25.0, 100.0, 60.0])
+        self.assertEqual([w['window']['windowMinutes'] for w in windows], [300, 10080, 300])
+        self.assertEqual(windows[0]['window']['resetsAt'], '2026-12-07T15:00:00Z')
+
+    def test_unique_model_bucket_names_keep_concise_titles(self):
+        payload = {
+            'groups': [
+                {
+                    'name': 'Gemini Models',
+                    'buckets': [
+                        {'id': 'pro', 'name': 'Gemini Pro', 'window': '5h', 'remaining_fraction': 0.8},
+                        {'id': 'flash', 'name': 'Gemini Flash', 'window': '5h', 'remaining_fraction': 1.0},
+                    ],
+                },
+            ],
+        }
+        rows = self.module.parse_antigravity_usage(payload)
+        windows = rows[0]['usage']['extraRateWindows']
+        self.assertEqual([w['title'] for w in windows], ['Gemini Pro (5h)', 'Gemini Flash (5h)'])
+        self.assertEqual([w['window']['resetsAt'] for w in windows], [None, None])
+
+    def test_agy_errors_and_timeouts_become_provider_error_records(self):
+        result = self.run_fetch(
+            [{'provider': 'antigravity', 'enabled': True}, {'provider': 'codex', 'enabled': True}],
+            agy_mode='unauthenticated',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = json.loads(result.stdout)
+        self.assertEqual(rows[0]['provider'], 'antigravity')
+        self.assertEqual(rows[0]['error']['message'], 'Please sign in to view account usage.')
+        self.assertEqual(rows[1]['usage']['primary']['usedPercent'], 25)
+
+        timed_out = self.run_fetch(
+            [{'provider': 'antigravity', 'enabled': True}],
+            agy_mode='timeout',
+        )
+        self.assertEqual(timed_out.returncode, 0, timed_out.stderr)
+        rows = json.loads(timed_out.stdout)
+        self.assertIn('did not respond', rows[0]['error']['message'])
+
+    def test_empty_buckets_returns_error(self):
+        rows = self.module.parse_antigravity_usage({'command': {'data': {'groups': [{'name': 'Gemini', 'buckets': []}]}}})
+        self.assertEqual(rows[0]['error']['message'], 'Antigravity CLI returned no quota windows.')
+
+
 if __name__ == '__main__':
     unittest.main()

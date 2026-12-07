@@ -70,6 +70,7 @@ var DISPLAY_NAMES = {
   chatgpt: "ChatGPT",
   claude: "Claude",
   anthropic: "Claude",
+  antigravity: "Antigravity",
   copilot: "Copilot",
   opencode: "OpenCode",
   opencodego: "OpenCode Go",

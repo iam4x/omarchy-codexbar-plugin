@@ -611,3 +611,34 @@ assert.equal(UsageModel.formatExpiry(Date.parse('2026-12-03T07:05:00Z')), 'Dec 3
     ]
   }])
 }
+
+// Antigravity extraRateWindows from agy usage --json pick the tightest window.
+{
+  const result = parse(JSON.stringify([{
+    provider: 'antigravity',
+    source: 'agy-cli',
+    usage: {
+      extraRateWindows: [
+        {
+          id: 'gemini-5h',
+          title: 'Gemini · 5h',
+          window: { usedPercent: 25, windowMinutes: 300, resetsAt: '2026-08-25T05:00:00Z' }
+        },
+        {
+          id: '3p-5h',
+          title: 'Claude & GPT · 5h',
+          window: { usedPercent: 60, windowMinutes: 300, resetsAt: '2026-08-25T04:00:00Z' }
+        }
+      ]
+    }
+  }]))
+  const row = result.providers[0]
+  assert.equal(row.provider, 'antigravity')
+  assert.equal(row.icon, 'antigravity')
+  assert.equal(row.info.displayName, 'Antigravity')
+  assert.equal(row.remainingPercent, 40)
+  assert.equal(row.remainingLabel, '40%')
+  assert.equal(row.resetLabel, '0d 4h')
+  assert.equal(row.selectedWindow.id, '3p-5h')
+  assert.deepEqual(row.windows.map(window => window.title), ['Gemini · 5h', 'Claude & GPT · 5h'])
+}
