@@ -161,8 +161,9 @@ Current session`. The fetch script then asks the usage endpoint once and shows
 its real answer instead, such as an HTTP 401 message. When Anthropic answers
 with HTTP 429, the script saves the `Retry-After` time in
 `~/.local/state/iam4x.codexbar/claude-rate-limit.json` (or under
-`XDG_STATE_HOME`). It sends no Claude request until then, and shows the time of
-the next try. Requests sent during the lockout can extend it.
+`XDG_STATE_HOME`) with a hash of the token. It sends no Claude request with that
+token until then, and shows the time of the next try. Requests sent during the
+lockout can extend it.
 
 For Antigravity, the fetch script calls `agy usage --json` (or `AGY_CLI_PATH`)
 directly instead of CodexBar's Antigravity probe, using the signed-in `agy` CLI

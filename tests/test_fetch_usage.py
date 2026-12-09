@@ -228,13 +228,24 @@ class ClaudeRateLimitTests(unittest.TestCase):
         self.assertIn('HTTP 429', rows[0]['error']['message'])
         self.assertEqual((self.codexbar_calls, self.requests), (1, 1))
 
+    def test_rate_limit_pauses_only_the_token_it_hit(self):
+        self.codexbar([{'provider': 'claude', 'error': {'message': 'Missing Current session.'}}])
+        self.respond(429, {'Retry-After': '1741'})
+        self.module.fetch_provider('claude', 5)
+        self.codexbar([{'provider': 'claude', 'usage': {}}])
+        self.respond(200)
+        self.module.claude_oauth_token = lambda environment: 'other-token'
+        rows = self.module.fetch_provider('claude', 5)
+        self.assertEqual(rows, [{'provider': 'claude', 'usage': {}}])
+        self.assertEqual(self.codexbar_calls, 1)
+
     def test_other_http_errors_show_the_endpoint_message(self):
         self.codexbar([{'provider': 'claude', 'error': {'message': 'Missing Current session.'}}])
         self.respond(401, body=b'{"error":{"type":"authentication_error","message":"Invalid bearer token"}}')
         rows = self.module.fetch_provider('claude', 5)
         self.assertEqual(rows[0]['error']['message'],
                          'Claude usage request failed (HTTP 401): Invalid bearer token')
-        self.assertIsNone(self.module.read_claude_cooldown(self.now))
+        self.assertIsNone(self.module.read_claude_cooldown(self.now, 'token'))
 
     def test_working_endpoint_keeps_codexbar_error(self):
         self.codexbar([{'provider': 'claude', 'error': {'message': 'Missing Current session.'}}])
@@ -247,7 +258,8 @@ class ClaudeRateLimitTests(unittest.TestCase):
         self.respond(429, {'Retry-After': '60'})
         rows = self.module.fetch_provider('claude', 5)
         self.assertEqual(rows, [{'provider': 'claude', 'usage': {}}])
-        self.assertIsNotNone(self.module.read_claude_cooldown(self.now))
+        self.assertIsNotNone(self.module.read_claude_cooldown(self.now, 'token'))
+        self.assertIsNone(self.module.read_claude_cooldown(self.now, 'other-token'))
         rows = self.module.fetch_provider('claude', 5)
         self.assertIn('HTTP 429', rows[0]['error']['message'])
         self.assertEqual((self.codexbar_calls, self.requests), (1, 1))

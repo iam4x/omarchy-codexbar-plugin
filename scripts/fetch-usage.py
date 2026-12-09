@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -189,22 +190,33 @@ def parse_retry_after(value, now):
     return until
 
 
-def read_claude_cooldown(now):
+def token_fingerprint(token):
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def read_claude_cooldown(now, token):
+    """Retry-After time saved for this token, if it has not passed yet."""
     try:
         with open(state_path()) as handle:
-            until = parse_time(json.load(handle).get("until"))
-    except (OSError, ValueError, AttributeError):
+            state = json.load(handle)
+    except (OSError, ValueError):
         return None
+    if not isinstance(state, dict) or state.get("token") != token_fingerprint(token):
+        return None
+    until = parse_time(state.get("until"))
     return until if until and until > now else None
 
 
-def write_claude_cooldown(until):
+def write_claude_cooldown(until, token):
     path = state_path()
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         temporary = path + ".tmp"
         with open(temporary, "w") as handle:
-            json.dump({"until": until.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, handle)
+            json.dump({
+                "token": token_fingerprint(token),
+                "until": until.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }, handle)
         os.replace(temporary, path)
     except OSError:
         pass
@@ -241,7 +253,7 @@ def request_claude_usage(environment):
         with error:
             if error.code == 429:
                 until = parse_retry_after(error.headers.get("Retry-After"), datetime.now(timezone.utc))
-                write_claude_cooldown(until)
+                write_claude_cooldown(until, token)
                 raise ClaudeRateLimited(until)
             detail = http_error_detail(error)
         raise ClaudeUsageError(f"Claude usage request failed (HTTP {error.code}): {detail}")
@@ -519,16 +531,17 @@ def fetch_antigravity(timeout, environment=None):
 
 
 def fetch_provider(provider, timeout, variables=None):
-    if provider == "claude":
-        until = read_claude_cooldown(datetime.now(timezone.utc))
-        if until:
-            return error_record(provider, rate_limit_message(until))
     environment = None
     if variables:
         try:
             environment = resolve_env(variables)
         except RuntimeError as error:
             return error_record(provider, str(error))
+    if provider == "claude":
+        token = claude_oauth_token(environment)
+        until = token and read_claude_cooldown(datetime.now(timezone.utc), token)
+        if until:
+            return error_record(provider, rate_limit_message(until))
     if provider == "antigravity":
         return fetch_antigravity(timeout, environment)
     try:
