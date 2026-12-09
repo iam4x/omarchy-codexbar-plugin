@@ -50,6 +50,7 @@ class FetchUsageTests(unittest.TestCase):
         environment['PATH'] = self.directory.name + os.pathsep + environment['PATH']
         environment['TEST_PROVIDERS'] = json.dumps(providers)
         environment['XDG_CONFIG_HOME'] = self.directory.name
+        environment['XDG_STATE_HOME'] = self.directory.name
         environment.pop('TEST_TOKEN', None)
         if config is not None:
             path = Path(self.directory.name) / 'iam4x.codexbar' / 'provider-env.json'
@@ -160,6 +161,96 @@ class ClaudeResetTests(unittest.TestCase):
 
         records = self.module.add_claude_resets([{'provider': 'claude', 'error': {'message': 'x'}}], None)
         self.assertNotIn('pluginResetCredits', records[0])
+
+
+class ClaudeRateLimitTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timezone
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        previous = os.environ.get('XDG_STATE_HOME')
+        os.environ['XDG_STATE_HOME'] = self.directory.name
+        self.addCleanup(lambda: os.environ.__setitem__('XDG_STATE_HOME', previous)
+                        if previous is not None else os.environ.pop('XDG_STATE_HOME', None))
+        self.module = load_script()
+        self.module.claude_oauth_token = lambda environment: 'token'
+        self.module.claude_version = lambda environment: '2.1.339'
+        self.now = datetime.now(timezone.utc)
+        self.requests = 0
+
+    def respond(self, status, headers=None, body=b'{}'):
+        import io
+        import urllib.error
+        from email.message import Message
+
+        def urlopen(request, timeout):
+            self.requests += 1
+            if status == 200:
+                return io.BytesIO(body)
+            message = Message()
+            for name, value in (headers or {}).items():
+                message[name] = value
+            raise urllib.error.HTTPError(request.full_url, status, 'Error', message, io.BytesIO(body))
+
+        self.module.urllib.request.urlopen = urlopen
+
+    def codexbar(self, records):
+        self.codexbar_calls = 0
+
+        def run(arguments, timeout, environment=None):
+            self.codexbar_calls += 1
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(records), '')
+
+        self.module.run_codexbar = run
+
+    def test_retry_after_seconds_and_dates(self):
+        from datetime import timedelta
+        self.assertEqual(self.module.parse_retry_after('1741', self.now), self.now + timedelta(seconds=1741))
+        later = (self.now + timedelta(hours=1)).replace(microsecond=0)
+        self.assertEqual(
+            self.module.parse_retry_after(later.strftime('%a, %d %b %Y %H:%M:%S GMT'), self.now), later)
+        fallback = self.now + timedelta(seconds=self.module.CLAUDE_DEFAULT_RETRY_AFTER)
+        self.assertEqual(self.module.parse_retry_after(None, self.now), fallback)
+        self.assertEqual(self.module.parse_retry_after('garbage', self.now), fallback)
+
+    def test_rate_limit_replaces_cli_parse_error_and_pauses_requests(self):
+        self.codexbar([{'provider': 'claude', 'source': 'auto', 'error': {
+            'kind': 'provider', 'code': 1, 'message': 'Could not parse Claude usage: Missing Current session.'}}])
+        self.respond(429, {'Retry-After': '1741'},
+                     b'{"error":{"type":"rate_limit_error","message":"Rate limited."}}')
+
+        rows = self.module.fetch_provider('claude', 5)
+        self.assertIn('rate limiting Claude usage requests (HTTP 429)', rows[0]['error']['message'])
+        self.assertEqual(rows[0]['error']['code'], 1)
+        self.assertEqual((self.codexbar_calls, self.requests), (1, 1))
+
+        rows = self.module.fetch_provider('claude', 5)
+        self.assertIn('HTTP 429', rows[0]['error']['message'])
+        self.assertEqual((self.codexbar_calls, self.requests), (1, 1))
+
+    def test_other_http_errors_show_the_endpoint_message(self):
+        self.codexbar([{'provider': 'claude', 'error': {'message': 'Missing Current session.'}}])
+        self.respond(401, body=b'{"error":{"type":"authentication_error","message":"Invalid bearer token"}}')
+        rows = self.module.fetch_provider('claude', 5)
+        self.assertEqual(rows[0]['error']['message'],
+                         'Claude usage request failed (HTTP 401): Invalid bearer token')
+        self.assertIsNone(self.module.read_claude_cooldown(self.now))
+
+    def test_working_endpoint_keeps_codexbar_error(self):
+        self.codexbar([{'provider': 'claude', 'error': {'message': 'Missing Current session.'}}])
+        self.respond(200)
+        rows = self.module.fetch_provider('claude', 5)
+        self.assertEqual(rows[0]['error']['message'], 'Missing Current session.')
+
+    def test_rate_limited_reset_lookup_keeps_usage_and_pauses_next_fetch(self):
+        self.codexbar([{'provider': 'claude', 'usage': {}}])
+        self.respond(429, {'Retry-After': '60'})
+        rows = self.module.fetch_provider('claude', 5)
+        self.assertEqual(rows, [{'provider': 'claude', 'usage': {}}])
+        self.assertIsNotNone(self.module.read_claude_cooldown(self.now))
+        rows = self.module.fetch_provider('claude', 5)
+        self.assertIn('HTTP 429', rows[0]['error']['message'])
+        self.assertEqual((self.codexbar_calls, self.requests), (1, 1))
 
 
 class AntigravityFetchTests(unittest.TestCase):

@@ -155,6 +155,15 @@ your installed `claude` (or `CLAUDE_CLI_PATH`) with the OAuth token from
 `CODEXBAR_CLAUDE_OAUTH_TOKEN` or `~/.claude/.credentials.json`. It skips this
 when CodexBar already reports resets, and on any failure.
 
+When CodexBar's OAuth request fails, its auto source falls back to scraping
+`claude /usage` and reports only that fallback's error, such as `Missing
+Current session`. The fetch script then asks the usage endpoint once and shows
+its real answer instead, such as an HTTP 401 message. When Anthropic answers
+with HTTP 429, the script saves the `Retry-After` time in
+`~/.local/state/iam4x.codexbar/claude-rate-limit.json` (or under
+`XDG_STATE_HOME`). It sends no Claude request until then, and shows the time of
+the next try. Requests sent during the lockout can extend it.
+
 For Antigravity, the fetch script calls `agy usage --json` (or `AGY_CLI_PATH`)
 directly instead of CodexBar's Antigravity probe, using the signed-in `agy` CLI
 session. Enable or disable it through CodexBar like any other provider.

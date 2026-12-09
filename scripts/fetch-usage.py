@@ -2,7 +2,8 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import re
 import signal
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 
@@ -17,11 +19,17 @@ ENV_COMMAND_TIMEOUT = 15
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1"
 CLAUDE_REQUEST_TIMEOUT = 15
 MAX_CLAUDE_RESETS = 50
+CLAUDE_DEFAULT_RETRY_AFTER = 600
 
 
 def config_path():
     root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     return os.path.join(root, "iam4x.codexbar", "provider-env.json")
+
+
+def state_path():
+    root = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(root, "iam4x.codexbar", "claude-rate-limit.json")
 
 
 def load_provider_env(path):
@@ -153,11 +161,68 @@ def claude_oauth_token(environment):
     return token.strip() if isinstance(token, str) and token.strip() else None
 
 
-def fetch_claude_resets(environment):
-    """Read Claude limit resets directly.
+class ClaudeRateLimited(Exception):
+    def __init__(self, until):
+        super().__init__(until)
+        self.until = until
 
-    CodexBar 0.85 identifies itself as Claude Code 2.1.0, and Anthropic only
-    returns resets to newer clients, so CodexBar never reports them.
+
+class ClaudeUsageError(Exception):
+    pass
+
+
+def parse_retry_after(value, now):
+    """Time Anthropic allows the next request, from a Retry-After header."""
+    value = (value or "").strip()
+    until = None
+    if value.isdigit():
+        until = now + timedelta(seconds=int(value))
+    elif value:
+        try:
+            until = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            until = None
+        if until is not None and until.tzinfo is None:
+            until = until.replace(tzinfo=timezone.utc)
+    if until is None or until <= now:
+        until = now + timedelta(seconds=CLAUDE_DEFAULT_RETRY_AFTER)
+    return until
+
+
+def read_claude_cooldown(now):
+    try:
+        with open(state_path()) as handle:
+            until = parse_time(json.load(handle).get("until"))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return until if until and until > now else None
+
+
+def write_claude_cooldown(until):
+    path = state_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        temporary = path + ".tmp"
+        with open(temporary, "w") as handle:
+            json.dump({"until": until.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, handle)
+        os.replace(temporary, path)
+    except OSError:
+        pass
+
+
+def rate_limit_message(until):
+    return (
+        "Anthropic is rate limiting Claude usage requests (HTTP 429). "
+        f"Next try after {until.astimezone().strftime('%H:%M')}."
+    )
+
+
+def request_claude_usage(environment):
+    """Call Anthropic's usage endpoint as the installed Claude Code does.
+
+    Returns None without a token or Claude version. Raises ClaudeRateLimited on
+    HTTP 429 and records the Retry-After time so no request is sent before it,
+    and ClaudeUsageError when the request fails for another reason.
     """
     token = claude_oauth_token(environment)
     version = claude_version(environment) if token else None
@@ -172,11 +237,64 @@ def fetch_claude_resets(environment):
     try:
         with urllib.request.urlopen(request, timeout=CLAUDE_REQUEST_TIMEOUT) as response:
             payload = json.load(response)
-    except (OSError, ValueError):
-        return None
+    except urllib.error.HTTPError as error:
+        with error:
+            if error.code == 429:
+                until = parse_retry_after(error.headers.get("Retry-After"), datetime.now(timezone.utc))
+                write_claude_cooldown(until)
+                raise ClaudeRateLimited(until)
+            detail = http_error_detail(error)
+        raise ClaudeUsageError(f"Claude usage request failed (HTTP {error.code}): {detail}")
+    except (OSError, ValueError) as error:
+        raise ClaudeUsageError(f"Claude usage request failed: {error}")
     if not isinstance(payload, dict):
+        raise ClaudeUsageError("Claude usage request returned an unexpected payload.")
+    return payload
+
+
+def http_error_detail(error):
+    try:
+        body = json.loads(error.read() or b"{}")
+        message = body.get("error", {}).get("message")
+    except (OSError, ValueError, AttributeError):
+        message = None
+    return message if isinstance(message, str) and message else error.reason
+
+
+def fetch_claude_resets(environment):
+    """Read Claude limit resets directly.
+
+    CodexBar 0.85 identifies itself as Claude Code 2.1.0, and Anthropic only
+    returns resets to newer clients, so CodexBar never reports them.
+    """
+    try:
+        payload = request_claude_usage(environment)
+    except (ClaudeRateLimited, ClaudeUsageError):
+        return None
+    if payload is None:
         return None
     return claude_reset_expirations(payload.get("cedar_ember"), datetime.now(timezone.utc))
+
+
+def explain_claude_error(records, environment):
+    """Replace CodexBar's Claude error with the usage endpoint's own answer.
+
+    CodexBar's auto source falls back to scraping `claude /usage` when the OAuth
+    endpoint fails, then reports only the fallback's parse error. Asking the
+    endpoint once shows the real cause, such as a rate limit.
+    """
+    try:
+        request_claude_usage(environment)
+    except ClaudeRateLimited as limited:
+        message = rate_limit_message(limited.until)
+    except ClaudeUsageError as error:
+        message = str(error)
+    else:
+        return records
+    for record in records:
+        if record.get("error"):
+            record["error"] = {**record["error"], "message": message}
+    return records
 
 
 def has_reset_detail(usage):
@@ -401,6 +519,10 @@ def fetch_antigravity(timeout, environment=None):
 
 
 def fetch_provider(provider, timeout, variables=None):
+    if provider == "claude":
+        until = read_claude_cooldown(datetime.now(timezone.utc))
+        if until:
+            return error_record(provider, rate_limit_message(until))
     environment = None
     if variables:
         try:
@@ -425,6 +547,8 @@ def fetch_provider(provider, timeout, variables=None):
             for record in records
         ):
             if provider == "claude":
+                if any(record.get("error") for record in records):
+                    return explain_claude_error(records, environment)
                 records = add_claude_resets(records, environment)
             return records
     except ValueError:
