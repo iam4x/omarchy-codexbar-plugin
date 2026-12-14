@@ -642,3 +642,29 @@ assert.equal(UsageModel.formatExpiry(Date.parse('2026-12-03T07:05:00Z')), 'Dec 3
   assert.equal(row.selectedWindow.id, '3p-5h')
   assert.deepEqual(row.windows.map(window => window.title), ['Gemini · 5h', 'Claude & GPT · 5h'])
 }
+
+// OpenCode Go from the local OpenCode login reports 5-hour, weekly and monthly windows.
+{
+  const result = parse(JSON.stringify([{
+    provider: 'opencodego',
+    source: 'local+cli',
+    rateWindowLabels: { primary: '5-hour', secondary: 'Weekly', tertiary: 'Monthly' },
+    pace: {
+      tertiary: { deltaPercent: 19, expectedUsedPercent: 9, stage: 'farAhead', willLastToReset: false }
+    },
+    usage: {
+      primary: { usedPercent: 0, windowMinutes: 300, resetsAt: '2026-08-25T02:00:00Z' },
+      secondary: { usedPercent: 0, windowMinutes: 10080, resetsAt: '2026-08-30T23:59:59Z' },
+      tertiary: { usedPercent: 28, windowMinutes: 43200, resetsAt: '2026-09-20T06:00:00Z' }
+    }
+  }]))
+  const row = result.providers[0]
+  assert.equal(row.kind, 'usage')
+  assert.equal(row.icon, 'opencodego')
+  assert.equal(row.info.displayName, 'OpenCode Go')
+  assert.equal(row.remainingLabel, '72%')
+  assert.equal(row.resetLabel, '26d 6h')
+  assert.equal(row.selectedWindow.kind, 'tertiary')
+  assert.deepEqual(row.windows.map(window => window.title), ['5-hour', 'Weekly', 'Monthly'])
+  assert.equal(row.windows[2].pace.expectedUsedPercent, 9)
+}

@@ -40,6 +40,16 @@ codexbar config enable --provider claude
 codexbar config enable --provider antigravity
 ```
 
+OpenCode Go reads the login saved by `opencode auth login` on this computer,
+so it needs no extra credentials:
+
+```bash
+codexbar config enable --provider opencodego
+```
+
+The separate `opencode` (Zen) provider reads the opencode.ai web dashboard,
+which CodexBar supports only on macOS.
+
 For a provider that needs an API key, pass it through standard input:
 
 ```bash
