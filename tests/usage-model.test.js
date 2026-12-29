@@ -14,10 +14,10 @@ function parse(json) {
   return result
 }
 
-function grokBotExtra(usedPercent, resetsAt, title) {
+function grokBotExtra(usedPercent, resetsAt) {
   return {
     id: 'cursor-grok-bot',
-    title: title || 'Grok Bot',
+    title: 'Grok Bot',
     window: { usedPercent, resetsAt }
   }
 }
@@ -79,34 +79,25 @@ function grokBotExtra(usedPercent, resetsAt, title) {
         title: 'Cursor generic',
         window: { usedPercent: 80, resetsAt: '2026-08-29T00:00:00Z' }
       },
-      grokBotExtra(95, '2026-08-30T00:00:00Z', 'Grok Bot allowance')
+      grokBotExtra(95, '2026-08-30T00:00:00Z')
     ]
   }))
-  assert.deepEqual(result.providers.map(row => row.provider), ['cursor', 'grok'])
+  assert.deepEqual(result.providers.map(row => row.provider), ['cursor'])
 
-  const cursor = result.providers[0]
-  assert.deepEqual(cursor.windows.map(window => window.id), [
+  const grokBuild = result.providers[0]
+  assert.deepEqual(grokBuild.windows.map(window => window.id), [
     'primary',
     'secondary',
     'tertiary',
-    'cursor-generic'
+    'cursor-generic',
+    'cursor-grok-bot'
   ])
-  assert.equal(cursor.selectedWindow.id, 'cursor-generic')
-  assert.equal(cursor.remainingPercent, 20)
-
-  const grokBot = result.providers[1]
-  assert.equal(grokBot.icon, 'grok')
-  assert.equal(grokBot.source, 'cursor-source')
-  assert.equal(grokBot.windows.length, 1)
-  assert.equal(grokBot.windows[0].title, 'Grok bot')
-  assert.equal(grokBot.windows[0].remainingPercent, 5)
-  assert.equal(grokBot.windows[0].resetLabel, '5d 0h')
-  assert.equal(grokBot.selectedWindow.kind, 'extra')
-  assert.equal(grokBot.selectedWindow.id, 'cursor-grok-bot')
-  assert.equal(grokBot.selectedWindow.title, 'Grok bot')
-  assert.equal(grokBot.selectedWindow.usedPercent, 95)
-  assert.equal(grokBot.selectedWindow.remainingPercent, 5)
-  assert.equal(grokBot.selectedWindow.resetsAtMs, Date.parse('2026-08-30T00:00:00Z'))
+  const grokBot = grokBuild.windows[4]
+  assert.equal(grokBot.title, 'Grok Bot')
+  assert.equal(grokBot.remainingPercent, 5)
+  assert.equal(grokBot.resetLabel, '5d 0h')
+  assert.equal(grokBuild.selectedWindow, grokBot)
+  assert.equal(grokBuild.remainingPercent, 5)
 }
 
 {
@@ -152,12 +143,9 @@ function grokBotExtra(usedPercent, resetsAt, title) {
   const result = parse(record('cursor', {
     extraRateWindows: [grokBotExtra(70, '2026-08-30T00:00:00Z')]
   }))
-  assert.deepEqual(result.providers.map(row => row.provider), ['grok'])
-  assert.equal(result.providers[0].selectedWindow.id, 'cursor-grok-bot')
-  assert.equal(result.providers[0].icon, 'grok')
-  assert.equal(result.providers[0].windows[0].title, 'Grok bot')
-  assert.equal(result.providers[0].windows[0].remainingPercent, 30)
-  assert.equal(result.providers[0].windows[0].resetLabel, '5d 0h')
+  assert.deepEqual(result.providers.map(row => row.provider), ['cursor'])
+  assert.deepEqual(result.providers[0].windows.map(window => window.title), ['Grok Bot'])
+  assert.equal(result.providers[0].remainingPercent, 30)
 }
 
 {
@@ -179,13 +167,14 @@ function grokBotExtra(usedPercent, resetsAt, title) {
       }
     }
   ]))
-  assert.deepEqual(result.providers.map(row => row.provider), ['cursor', 'grok'])
-  assert.equal(result.providers[0].windows.length, 2)
-  assert.deepEqual(result.providers[1].windows.map(window => window.title), ['Grok bot', 'Grok bot'])
-  assert.deepEqual(result.providers[1].windows.map(window => window.remainingPercent), [40, 5])
-  assert.deepEqual(result.providers[1].windows.map(window => window.resetLabel), ['3d 0h', '4d 0h'])
-  assert.equal(result.providers[1].source, 'account-1')
-  assert.equal(result.providers[1].selectedWindow.usedPercent, 95)
+  assert.deepEqual(result.providers.map(row => row.provider), ['cursor'])
+  assert.equal(result.providers[0].source, 'account-1')
+  assert.deepEqual(
+    result.providers[0].windows.filter(window => window.id === 'cursor-grok-bot').map(window => window.remainingPercent),
+    [40, 5]
+  )
+  assert.equal(result.providers[0].windows.length, 4)
+  assert.equal(result.providers[0].selectedWindow.usedPercent, 95)
 }
 
 {
@@ -337,17 +326,20 @@ function grokBotExtra(usedPercent, resetsAt, title) {
 {
   const result = parse(JSON.stringify([{
     provider: 'cursor',
+    rateWindowLabels: { primary: 'Total', secondary: 'Cursor', tertiary: 'Third Party' },
     usage: {
       loginMethod: 'Cursor Ultra',
+      secondary: { usedPercent: 5, resetsAt: '2026-08-26T00:00:00Z' },
+      tertiary: { usedPercent: 15, resetsAt: '2026-08-26T00:00:00Z' },
       primary: { usedPercent: 10, resetsAt: '2026-08-26T00:00:00Z' },
       extraRateWindows: [grokBotExtra(20, '2026-08-30T00:00:00Z')]
     }
   }]))
-  assert.equal(result.providers[0].info.displayName, 'Cursor')
-  assert.equal(result.providers[1].info.displayName, 'Grok')
-  assert.deepEqual(result.providers[1].info.sections, [])
-  assert.equal(result.providers[1].windows[0].title, 'Grok bot')
-  assert.equal(result.providers[1].windows[0].remainingPercent, 80)
+  assert.equal(result.providers.length, 1)
+  assert.equal(result.providers[0].info.displayName, 'Grok Build')
+  assert.deepEqual(result.providers[0].windows.map(window => window.title), [
+    'Total', 'Grok Build', 'Third Party', 'Grok Bot'
+  ])
 }
 
 function grokRecord(source) {
@@ -373,36 +365,22 @@ function cursorWithGrokBot(source) {
   }
 }
 
-function assertMergedGrok(result) {
+// Grok Bot stays on Grok Build even when the separate Grok provider is enabled.
+for (const records of [
+  [cursorWithGrokBot('cursor-source'), grokRecord('grok-cli-proxy')],
+  [grokRecord('grok-cli-proxy'), cursorWithGrokBot('cursor-source')]
+]) {
+  const result = parse(JSON.stringify(records))
+  assert.deepEqual(result.providers.map(row => row.provider), records.map(row => row.provider))
   const grok = result.providers.find(row => row.provider === 'grok')
-  const cursor = result.providers.find(row => row.provider === 'cursor')
-  assert.equal(result.providers.filter(row => row.provider === 'grok').length, 1)
-  assert.equal(grok.icon, 'grok')
-  assert.equal(grok.source, 'grok-cli-proxy')
-  assert.deepEqual(grok.windows.map(window => window.title), ['Weekly', 'Grok bot'])
-  assert.equal(grok.windows[0].remainingPercent, 74)
-  assert.equal(grok.windows[1].remainingPercent, 94)
-  assert.equal(grok.windows[1].resetLabel, '11d 3h')
-  assert.equal(grok.selectedWindow.kind, 'primary')
-  assert.equal(grok.remainingPercent, 74)
+  const grokBuild = result.providers.find(row => row.provider === 'cursor')
+  assert.equal(grok.info.displayName, 'Grok')
+  assert.deepEqual(grok.windows.map(window => window.title), ['Weekly'])
   assert.deepEqual(grok.info.sections, [
     { title: 'Usage breakdown', rows: [{ label: 'Grok Build', value: '26%' }] }
   ])
-  assert.equal(cursor.windows.some(window => window.id === 'cursor-grok-bot'), false)
-}
-
-{
-  const cursorFirst = parse(JSON.stringify([
-    cursorWithGrokBot('cursor-source'),
-    grokRecord('grok-cli-proxy')
-  ]))
-  assertMergedGrok(cursorFirst)
-
-  const grokFirst = parse(JSON.stringify([
-    grokRecord('grok-cli-proxy'),
-    cursorWithGrokBot('cursor-source')
-  ]))
-  assertMergedGrok(grokFirst)
+  assert.deepEqual(grokBuild.windows.map(window => window.title), ['Primary', 'Grok Bot'])
+  assert.equal(grokBuild.windows[1].remainingPercent, 94)
 }
 
 {

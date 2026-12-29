@@ -175,6 +175,10 @@ with HTTP 429, the script saves the `Retry-After` time in
 token until then, and shows the time of the next try. Requests sent during the
 lockout can extend it.
 
+CodexBar's `cursor` provider appears as Grok Build, with Grok Bot usage as its
+own meter on that card. Keep using the `cursor` ID in CodexBar commands. The
+separate `grok` provider keeps its own card.
+
 For Antigravity, the fetch script calls `agy usage --json` (or `AGY_CLI_PATH`)
 directly instead of CodexBar's Antigravity probe, using the signed-in `agy` CLI
 session. Enable or disable it through CodexBar like any other provider.
