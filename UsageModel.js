@@ -50,17 +50,6 @@ var ICONS = {
   zai: "zai"
 }
 
-var DERIVED_WINDOW_PROVIDERS = {
-  cursor: {
-    "cursor-grok-bot": "grok"
-  }
-}
-
-// Title used when a Cursor extra window is shown on the host provider card.
-var DERIVED_WINDOW_TITLES = {
-  "cursor-grok-bot": "Grok bot"
-}
-
 var FALLBACK_ICON = ""
 
 var DISPLAY_NAMES = {
@@ -72,6 +61,7 @@ var DISPLAY_NAMES = {
   anthropic: "Claude",
   antigravity: "Antigravity",
   copilot: "Copilot",
+  cursor: "Grok Build",
   opencode: "OpenCode",
   opencodego: "OpenCode Go",
   "grok-bot": "Grok Bot",
@@ -100,6 +90,13 @@ var GENERIC_WINDOW_LABELS = {
   Primary: true,
   Secondary: true,
   Tertiary: true
+}
+
+// CodexBar still labels some windows with a provider's former name.
+var WINDOW_LABEL_OVERRIDES = {
+  cursor: {
+    Cursor: "Grok Build"
+  }
 }
 
 function emptySnapshot(message) {
@@ -217,11 +214,12 @@ function normalizeWindow(rawWindow, kind, id, title, nowMs, rawPace) {
   }
 }
 
-function collectWindows(rawUsage, nowMs, rawLabels, rawPace) {
+function collectWindows(rawUsage, nowMs, rawLabels, rawPace, provider) {
   if (!isObject(rawUsage)) return []
 
   var labels = isObject(rawLabels) ? rawLabels : {}
   var pace = isObject(rawPace) ? rawPace : {}
+  var overrides = WINDOW_LABEL_OVERRIDES[String(provider || "").toLowerCase()] || {}
 
   var windows = []
   var fixed = [
@@ -237,7 +235,7 @@ function collectWindows(rawUsage, nowMs, rawLabels, rawPace) {
       ? rawWindow.windowMinutes
       : null
     var label = typeof labels[definition.key] === "string" ? labels[definition.key] : ""
-    var title = windowTitle(windowMinutes, label, definition.title)
+    var title = windowTitle(windowMinutes, overrides[label] || label, definition.title)
     var fixedWindow = normalizeWindow(rawWindow, definition.key, definition.key, title, nowMs, pace[definition.key])
     if (fixedWindow) windows.push(fixedWindow)
   }
@@ -253,33 +251,6 @@ function collectWindows(rawUsage, nowMs, rawLabels, rawPace) {
   }
 
   return windows
-}
-
-function derivedProviderForWindow(provider, window) {
-  if (!window || window.kind !== "extra") return ""
-  var providerWindows = DERIVED_WINDOW_PROVIDERS[provider.toLowerCase()]
-  return providerWindows ? providerWindows[window.id] || "" : ""
-}
-
-function splitWindows(provider, windows) {
-  var ordinaryWindows = []
-  var derivedWindows = {}
-  for (var i = 0; i < windows.length; i++) {
-    var window = windows[i]
-    var derivedProvider = derivedProviderForWindow(provider, window)
-    if (!derivedProvider) {
-      ordinaryWindows.push(window)
-      continue
-    }
-
-    if (DERIVED_WINDOW_TITLES[window.id]) window.title = DERIVED_WINDOW_TITLES[window.id]
-    if (!derivedWindows[derivedProvider]) derivedWindows[derivedProvider] = []
-    derivedWindows[derivedProvider].push(window)
-  }
-  return {
-    ordinary: ordinaryWindows,
-    derived: derivedWindows
-  }
 }
 
 function hasReset(resetsAtMs) {
@@ -542,22 +513,10 @@ function normalizeProviderRows(record, nowMs) {
     return [errorRow(provider, source, icon, errorMessage(record.error), info)]
   }
 
-  var windows = collectWindows(record.usage, nowMs, record.rateWindowLabels, record.pace)
+  var windows = collectWindows(record.usage, nowMs, record.rateWindowLabels, record.pace, provider)
   if (windows.length === 0) return [errorRow(provider, source, icon, "No usable usage window was returned.", info)]
 
-  var split = splitWindows(provider, windows)
-  var rows = []
-  if (split.ordinary.length > 0) rows.push(usageRow(provider, source, icon, split.ordinary, info))
-
-  var derivedProviders = Object.keys(split.derived)
-  for (var i = 0; i < derivedProviders.length; i++) {
-    var derivedProvider = derivedProviders[i]
-    var derivedRow = usageRow(derivedProvider, source, providerIcon(derivedProvider), split.derived[derivedProvider])
-    derivedRow.derived = true
-    rows.push(derivedRow)
-  }
-
-  return rows
+  return [usageRow(provider, source, icon, windows, info)]
 }
 
 function sectionCount(info) {
@@ -566,18 +525,14 @@ function sectionCount(info) {
 
 function mergeProviderRows(existing, incoming) {
   if (existing.kind === "usage" && incoming.kind === "usage") {
-    var host = existing.derived && !incoming.derived ? incoming : existing
-    var extra = host === existing ? incoming : existing
-    var info = sectionCount(extra.info) > sectionCount(host.info) ? extra.info : host.info
-    var merged = usageRow(
-      host.provider,
-      host.source || extra.source,
-      host.icon || extra.icon,
-      host.windows.concat(extra.windows || []),
+    var info = sectionCount(incoming.info) > sectionCount(existing.info) ? incoming.info : existing.info
+    return usageRow(
+      existing.provider,
+      existing.source || incoming.source,
+      existing.icon || incoming.icon,
+      existing.windows.concat(incoming.windows),
       info
     )
-    if (existing.derived && incoming.derived) merged.derived = true
-    return merged
   }
   if (existing.kind === "usage") return existing
   if (incoming.kind === "usage") return incoming
